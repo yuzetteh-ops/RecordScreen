@@ -7,6 +7,7 @@ import {
   buildExportFilename,
 } from '../utils/exportFormats';
 import { formatBytes, formatDuration } from '../utils/maskGeometry';
+import { exportVideoInBrowser } from '../utils/clientExporter';
 
 interface ExportLibraryViewProps {
   clips: RecordedClip[];
@@ -26,6 +27,7 @@ export function ExportLibraryView({
   const [selectedFormat, setSelectedFormat] = useState<ExportFormatId>('mp4');
   const [selectedQuality, setSelectedQuality] = useState<ExportQuality>('high');
   const [isExporting, setIsExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState<number | null>(null);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
@@ -68,30 +70,56 @@ export function ExportLibraryView({
     }
 
     setIsExporting(true);
+    setExportProgress(null);
     setExportError(null);
     setExportStatus(null);
 
     try {
       const inputExt = activeClip.mimeType.includes('mp4') ? 'mp4' : 'webm';
-      const response = await fetch(
-        `/api/export?format=${encodeURIComponent(selectedFormat)}&quality=${encodeURIComponent(
-          selectedQuality
-        )}&inputExt=${encodeURIComponent(inputExt)}`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/octet-stream',
-          },
-          body: activeClip.blob,
-        }
-      );
+      let exportedBlob: Blob | null = null;
 
-      if (!response.ok) {
-        const errBody = await response.json().catch(() => ({}));
-        throw new Error(errBody.error || 'Error al convertir el video.');
+      // Try server-side FFmpeg when backend is available (dev/Node server);
+      // otherwise run client-side FFmpeg WebAssembly for static hosts like GitHub Pages.
+      let backendAvailable = false;
+      try {
+        const health = await fetch('./api/health');
+        const ctype = health.headers.get('content-type') || '';
+        backendAvailable = health.ok && ctype.includes('application/json');
+      } catch {
+        backendAvailable = false;
       }
 
-      const exportedBlob = await response.blob();
+      if (backendAvailable) {
+        const response = await fetch(
+          `./api/export?format=${encodeURIComponent(selectedFormat)}&quality=${encodeURIComponent(
+            selectedQuality
+          )}&inputExt=${encodeURIComponent(inputExt)}`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/octet-stream',
+            },
+            body: activeClip.blob,
+          }
+        );
+
+        if (!response.ok) {
+          const errBody = await response.json().catch(() => ({}));
+          throw new Error(errBody.error || 'Error al convertir el video.');
+        }
+
+        exportedBlob = await response.blob();
+      } else {
+        setExportProgress(1);
+        exportedBlob = await exportVideoInBrowser(
+          activeClip.blob,
+          inputExt,
+          selectedFormat,
+          selectedQuality,
+          (pct) => setExportProgress(pct)
+        );
+      }
+
       const filename = buildExportFilename(activeClip.name, selectedFormat);
       triggerDownload(exportedBlob, filename);
       setExportStatus(
@@ -105,6 +133,7 @@ export function ExportLibraryView({
       );
     } finally {
       setIsExporting(false);
+      setExportProgress(null);
     }
   };
 
@@ -305,7 +334,11 @@ export function ExportLibraryView({
             {isExporting ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                <span>Convirtiendo a {selectedFormat.toUpperCase()}...</span>
+                <span>
+                  {exportProgress !== null
+                    ? `Convirtiendo a ${selectedFormat.toUpperCase()} (${exportProgress}%)...`
+                    : `Convirtiendo a ${selectedFormat.toUpperCase()}...`}
+                </span>
               </>
             ) : (
               <>
