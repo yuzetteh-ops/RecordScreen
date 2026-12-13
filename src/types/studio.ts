@@ -86,6 +86,79 @@ export interface MediaDeviceOption {
   kind: 'videoinput' | 'audioinput';
 }
 
+export type SubtitleEngine = 'web-speech' | 'local-whisper';
+
+export type SubtitlePositionPreset = 'bottom' | 'center' | 'top';
+
+export type SubtitleAlign = 'left' | 'center' | 'right';
+
+export type SubtitleFontFamily =
+  | 'Plus Jakarta Sans'
+  | 'Outfit'
+  | 'Bricolage Grotesque'
+  | 'Oswald'
+  | 'Playfair Display'
+  | 'JetBrains Mono';
+
+export type SubtitleAnimation =
+  | 'none'
+  | 'fade-up'
+  | 'pop'
+  | 'typewriter'
+  | 'karaoke'
+  | 'wave';
+
+export type SubtitleHighlightMode = 'none' | 'box' | 'word-pill';
+
+export interface SubtitleStyleConfig {
+  enabled: boolean;
+  engine: SubtitleEngine;
+  language: string;
+  showSampleOnStage: boolean;
+  positionPreset: SubtitlePositionPreset;
+  yPercent: number; // 8..92
+  xAlign: SubtitleAlign;
+  maxWidthPercent: number; // 40..95
+  fontFamily: SubtitleFontFamily;
+  fontSize: number; // 20..76 px at 1080p
+  fontWeight: 400 | 600 | 700 | 800;
+  italic: boolean;
+  uppercase: boolean;
+  letterSpacing: number; // -1..8
+  textColor: string;
+  useGradient: boolean;
+  gradientStart: string;
+  gradientEnd: string;
+  gradientAngle: number; // 0..180
+  outlineEnabled: boolean;
+  outlineColor: string;
+  outlineWidth: number; // 1..12
+  shadowEnabled: boolean;
+  shadowColor: string;
+  shadowBlur: number; // 0..24
+  shadowOffsetX: number; // -12..12
+  shadowOffsetY: number; // -12..12
+  effect3dEnabled: boolean;
+  effect3dDepth: number; // 1..10
+  effect3dColor: string;
+  glowEnabled: boolean;
+  glowColor: string;
+  glowBlur: number; // 4..32
+  highlightMode: SubtitleHighlightMode;
+  highlightColor: string;
+  highlightOpacity: number; // 0.15..1
+  highlightRadius: number; // 0..24
+  highlightPadding: number; // 4..24
+  animation: SubtitleAnimation;
+}
+
+export interface SubtitleCue {
+  id: string;
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
 export interface RecordedClip {
   id: string;
   name: string;
@@ -98,6 +171,8 @@ export interface RecordedClip {
   height: number;
   createdAt: number;
   captureMode: CaptureSurfaceMode;
+  subtitles: SubtitleCue[];
+  subtitleStyle: SubtitleStyleConfig;
 }
 
 export interface ExportFormatSpec {

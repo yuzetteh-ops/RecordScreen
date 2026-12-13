@@ -57,28 +57,37 @@ export function getExportFormatSpec(id: ExportFormatId): ExportFormatSpec {
   return EXPORT_FORMATS.find((item) => item.id === id) ?? EXPORT_FORMATS[0];
 }
 
-export function buildExportFilename(clipName: string, format: ExportFormatId): string {
-  const spec = getExportFormatSpec(format);
+export function buildExportFilename(clipName: string, format: ExportFormatId | 'srt'): string {
+  const ext = format === 'srt' ? 'srt' : getExportFormatSpec(format).extension;
   const sanitized = clipName
     .toLowerCase()
     .replace(/[^a-z0-9-_]+/gi, '-')
     .replace(/^-+|-+$/g, '');
   const base = sanitized || 'grabacion-enfoke';
-  return `${base}.${spec.extension}`;
+  return `${base}.${ext}`;
 }
 
-export function pickSupportedRecorderMimeType(): string {
+export function pickSupportedRecorderMimeType(hasAudio = true): string {
   if (typeof MediaRecorder === 'undefined') {
     return 'video/webm';
   }
-  const candidates = [
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm;codecs=h264,opus',
-    'video/webm',
-    'video/mp4;codecs=avc1,mp4a.40.2',
-    'video/mp4',
-  ];
+  const candidates = hasAudio
+    ? [
+        'video/webm;codecs=vp8,opus',
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=h264,opus',
+        'video/webm',
+        'video/mp4;codecs=avc1,mp4a.40.2',
+        'video/mp4',
+      ]
+    : [
+        'video/webm;codecs=vp8',
+        'video/webm;codecs=vp9',
+        'video/webm;codecs=h264',
+        'video/webm',
+        'video/mp4;codecs=avc1',
+        'video/mp4',
+      ];
   for (const mime of candidates) {
     if (MediaRecorder.isTypeSupported(mime)) {
       return mime;

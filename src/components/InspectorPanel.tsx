@@ -1,5 +1,5 @@
-import { FlipHorizontal2, Plus, RotateCcw } from 'lucide-react';
-import { useRef } from 'react';
+import { Camera, Captions, FlipHorizontal2, Plus, RotateCcw } from 'lucide-react';
+import { useRef, useState } from 'react';
 import type {
   CameraAnchor,
   CameraAspectRatio,
@@ -10,6 +10,7 @@ import type {
   CropAspectPreset,
   CropRegion,
   Point2D,
+  SubtitleStyleConfig,
 } from '../types/studio';
 import {
   applyCameraAnchor,
@@ -21,6 +22,7 @@ import {
   computePolygonPoints,
   createDefaultPolygonConfig,
 } from '../utils/maskGeometry';
+import { SubtitleStyleControls } from './SubtitleStyleControls';
 
 interface InspectorPanelProps {
   cameraOverlay: CameraOverlayState;
@@ -28,6 +30,9 @@ interface InspectorPanelProps {
   captureMode: CaptureSurfaceMode;
   cropRegion: CropRegion;
   onChangeCropRegion: (next: CropRegion) => void;
+  subtitleStyle: SubtitleStyleConfig;
+  onChangeSubtitleStyle: (next: SubtitleStyleConfig) => void;
+  speechSupported: boolean;
 }
 
 const MASK_PRESETS: Array<{ id: CameraMaskPreset; label: string }> = [
@@ -80,7 +85,11 @@ export function InspectorPanel({
   captureMode,
   cropRegion,
   onChangeCropRegion,
+  subtitleStyle,
+  onChangeSubtitleStyle,
+  speechSupported,
 }: InspectorPanelProps) {
+  const [activeSection, setActiveSection] = useState<'camera' | 'subtitles'>('camera');
   const vertexPadRef = useRef<SVGSVGElement | null>(null);
   const { mask } = cameraOverlay;
 
@@ -154,11 +163,61 @@ export function InspectorPanel({
 
   return (
     <aside
-      aria-label="Inspector de cámara y máscara"
-      className="w-full lg:w-[372px] shrink-0 border-t lg:border-t-0 lg:border-l border-zinc-800/90 bg-[#111217] overflow-y-auto p-5 flex flex-col gap-6"
+      aria-label="Inspector de cámara, máscara y subtítulos"
+      className="w-full lg:w-[372px] shrink-0 border-t lg:border-t-0 lg:border-l border-zinc-800/90 bg-[#111217] overflow-y-auto p-5 flex flex-col gap-5"
     >
-      {/* Section 1: Camera Toggle & Mask Presets */}
-      <section className="flex flex-col gap-4">
+      {/* Inspector Mode Switcher: Cámara vs Subtítulos */}
+      <div
+        role="tablist"
+        aria-label="Secciones del inspector"
+        className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#0D0E12] border border-zinc-800 shrink-0"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSection === 'camera'}
+          data-testid="inspector-tab-camera"
+          onClick={() => setActiveSection('camera')}
+          className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+            activeSection === 'camera'
+              ? 'bg-zinc-800 text-zinc-100'
+              : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Cámara</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSection === 'subtitles'}
+          data-testid="inspector-tab-subtitles"
+          onClick={() => setActiveSection('subtitles')}
+          className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+            activeSection === 'subtitles'
+              ? 'bg-zinc-800 text-zinc-100'
+              : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <Captions className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Subtítulos</span>
+          {subtitleStyle.enabled && (
+            <span className="w-1.5 h-1.5 rounded-full bg-blue-400 shrink-0" aria-hidden="true" />
+          )}
+        </button>
+      </div>
+
+      {activeSection === 'subtitles' ? (
+        <SubtitleStyleControls
+          style={subtitleStyle}
+          onChange={onChangeSubtitleStyle}
+          mode="studio"
+          speechSupported={speechSupported}
+        />
+      ) : (
+        <>
+          {/* Section 1: Camera Toggle & Mask Presets */}
+          <section className="flex flex-col gap-4">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-zinc-100">Máscara de cámara</h2>
           <button
@@ -694,6 +753,8 @@ export function InspectorPanel({
             </label>
           </div>
         </section>
+      )}
+        </>
       )}
     </aside>
   );

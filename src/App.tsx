@@ -4,6 +4,7 @@ import { InspectorPanel } from './components/InspectorPanel';
 import { StageViewport } from './components/StageViewport';
 import { TopBar } from './components/TopBar';
 import { useMediaDevices } from './hooks/useMediaDevices';
+import { useSpeechDictation } from './hooks/useSpeechDictation';
 import type {
   CameraOverlayState,
   CaptureSurfaceMode,
@@ -11,11 +12,15 @@ import type {
   OutputSettings,
   RecordedClip,
   RecordingState,
+  SubtitleCue,
+  SubtitleStyleConfig,
   WorkspaceTab,
 } from './types/studio';
 import { renderCompositorFrame } from './utils/compositor';
 import { pickSupportedRecorderMimeType } from './utils/exportFormats';
 import { createDefaultPolygonConfig } from './utils/maskGeometry';
+import { renderStageSubtitlePreview } from './utils/subtitleRenderer';
+import { createDefaultSubtitleStyle, normalizeCueOrder } from './utils/subtitleUtils';
 
 const INITIAL_CAMERA_OVERLAY: CameraOverlayState = {
   enabled: true,
@@ -43,6 +48,7 @@ const INITIAL_CROP_REGION: CropRegion = {
 
 export default function App() {
   const media = useMediaDevices();
+  const dictation = useSpeechDictation();
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('studio');
   const [captureMode, setCaptureMode] = useState<CaptureSurfaceMode>('screen');
@@ -50,6 +56,9 @@ export default function App() {
   const [previewCroppedOutput, setPreviewCroppedOutput] = useState(false);
   const [cameraOverlay, setCameraOverlay] = useState<CameraOverlayState>(
     INITIAL_CAMERA_OVERLAY
+  );
+  const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyleConfig>(() =>
+    createDefaultSubtitleStyle()
   );
   const [testSignalEnabled, setTestSignalEnabled] = useState(false);
   const [outputSettings, setOutputSettings] = useState<OutputSettings>({
@@ -61,6 +70,7 @@ export default function App() {
   const [elapsedMs, setElapsedMs] = useState(0);
   const [clips, setClips] = useState<RecordedClip[]>([]);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [pendingWhisperClipId, setPendingWhisperClipId] = useState<string | null>(null);
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const recordingCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -72,13 +82,20 @@ export default function App() {
   const activeStartTimeRef = useRef<number>(0);
   const accumulatedMsRef = useRef<number>(0);
   const recordingStateRef = useRef<RecordingState>('idle');
+  const capturedCuesRef = useRef<SubtitleCue[]>([]);
+  const lastFinalTextRef = useRef<{ text: string; untilMs: number }>({
+    text: '',
+    untilMs: 0,
+  });
 
-  // Keep latest studio state in a ref for smooth 60fps animation loop without re-subscribing
+  // Keep latest studio state in a ref for smooth animation loop without re-subscribing
   const renderStateRef = useRef({
     captureMode,
     cropRegion,
     previewCroppedOutput,
     cameraOverlay,
+    subtitleStyle,
+    liveInterimText: '',
     testSignalEnabled,
     hasScreenStream: false,
     hasCameraStream: false,
@@ -91,6 +108,8 @@ export default function App() {
       cropRegion,
       previewCroppedOutput,
       cameraOverlay,
+      subtitleStyle,
+      liveInterimText: dictation.liveInterimText,
       testSignalEnabled,
       hasScreenStream: Boolean(media.screenStream),
       hasCameraStream: Boolean(media.cameraStream),
@@ -101,6 +120,8 @@ export default function App() {
     cropRegion,
     previewCroppedOutput,
     cameraOverlay,
+    subtitleStyle,
+    dictation.liveInterimText,
     testSignalEnabled,
     media.screenStream,
     media.cameraStream,
@@ -137,6 +158,43 @@ export default function App() {
     }
   }, []);
 
+  const lastRecDrawTimeRef = useRef<number>(0);
+
+  const drawRecordingCanvasFrame = useCallback((timeMs: number) => {
+    const state = renderStateRef.current;
+    const recCanvas = recordingCanvasRef.current;
+    if (recordingStateRef.current !== 'recording' || !recCanvas) return;
+
+    const frameInterval = 1000 / state.outputSettings.fps;
+    if (timeMs - lastRecDrawTimeRef.current < frameInterval - 4) return;
+    lastRecDrawTimeRef.current = timeMs;
+
+    const targetHeight = state.outputSettings.resolution === '1080p' ? 1080 : 720;
+    const targetWidth = state.outputSettings.resolution === '1080p' ? 1920 : 1280;
+    if (recCanvas.width !== targetWidth || recCanvas.height !== targetHeight) {
+      recCanvas.width = targetWidth;
+      recCanvas.height = targetHeight;
+    }
+    const rCtx = recCanvas.getContext('2d');
+    if (rCtx) {
+      renderCompositorFrame({
+        ctx: rCtx,
+        width: recCanvas.width,
+        height: recCanvas.height,
+        screenVideo: screenVideoRef.current,
+        hasScreenStream: state.hasScreenStream,
+        cameraVideo: cameraVideoRef.current,
+        hasCameraStream: state.hasCameraStream,
+        testSignalEnabled: state.testSignalEnabled,
+        captureMode: state.captureMode,
+        cropRegion: state.cropRegion,
+        applyCropToOutput: state.captureMode === 'custom',
+        cameraOverlay: state.cameraOverlay,
+        timeMs,
+      });
+    }
+  }, []);
+
   // Main Compositor Loop (paced to configured FPS for smooth performance)
   useEffect(() => {
     let rafId = 0;
@@ -148,35 +206,12 @@ export default function App() {
 
       if (timeMs - lastDrawTime >= frameInterval - 2) {
         lastDrawTime = timeMs;
-        const targetHeight = state.outputSettings.resolution === '1080p' ? 1080 : 720;
-        const targetWidth = state.outputSettings.resolution === '1080p' ? 1920 : 1280;
         const isRec = recordingStateRef.current === 'recording';
         const recCanvas = recordingCanvasRef.current;
         const previewCanvas = previewCanvasRef.current;
 
-        if (isRec && recCanvas) {
-          if (recCanvas.width !== targetWidth || recCanvas.height !== targetHeight) {
-            recCanvas.width = targetWidth;
-            recCanvas.height = targetHeight;
-          }
-          const rCtx = recCanvas.getContext('2d');
-          if (rCtx) {
-            renderCompositorFrame({
-              ctx: rCtx,
-              width: recCanvas.width,
-              height: recCanvas.height,
-              screenVideo: screenVideoRef.current,
-              hasScreenStream: state.hasScreenStream,
-              cameraVideo: cameraVideoRef.current,
-              hasCameraStream: state.hasCameraStream,
-              testSignalEnabled: state.testSignalEnabled,
-              captureMode: state.captureMode,
-              cropRegion: state.cropRegion,
-              applyCropToOutput: state.captureMode === 'custom',
-              cameraOverlay: state.cameraOverlay,
-              timeMs,
-            });
-          }
+        if (isRec) {
+          drawRecordingCanvasFrame(timeMs);
         }
 
         if (previewCanvas) {
@@ -205,6 +240,23 @@ export default function App() {
                 timeMs,
               });
             }
+
+            // Render live subtitle style/dictation preview ONLY on previewCanvasRef
+            // so subtitles are NOT burned into recordingCanvasRef until export.
+            const liveText =
+              state.liveInterimText ||
+              (isRec && timeMs < lastFinalTextRef.current.untilMs
+                ? lastFinalTextRef.current.text
+                : '');
+            renderStageSubtitlePreview(
+              pCtx,
+              previewCanvas.width,
+              previewCanvas.height,
+              state.subtitleStyle,
+              liveText,
+              timeMs,
+              isRec
+            );
           }
         }
       }
@@ -214,7 +266,17 @@ export default function App() {
 
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, []);
+  }, [drawRecordingCanvasFrame]);
+
+  // Background frame pump while recording so MediaRecorder keeps receiving frames even if tab is switched or rAF is throttled
+  useEffect(() => {
+    if (recordingState !== 'recording') return;
+    const intervalMs = Math.max(16, Math.round(1000 / outputSettings.fps));
+    const timer = window.setInterval(() => {
+      drawRecordingCanvasFrame(performance.now());
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [recordingState, outputSettings.fps, drawRecordingCanvasFrame]);
 
   // Recording elapsed timer (updates state only when displayed second changes)
   useEffect(() => {
@@ -311,9 +373,12 @@ export default function App() {
       canvasStream.addTrack(mixedAudioTrack);
     }
 
-    const mimeType = pickSupportedRecorderMimeType();
+    const mimeType = pickSupportedRecorderMimeType(Boolean(mixedAudioTrack));
     chunksRef.current = [];
     accumulatedMsRef.current = 0;
+    lastRecDrawTimeRef.current = 0;
+    capturedCuesRef.current = [];
+    lastFinalTextRef.current = { text: '', untilMs: 0 };
     setElapsedMs(0);
 
     const recorder = new MediaRecorder(canvasStream, {
@@ -328,6 +393,8 @@ export default function App() {
     };
 
     const capturedMode = captureMode;
+    const capturedSubtitleStyle: SubtitleStyleConfig = { ...subtitleStyle };
+
     recorder.onstop = () => {
       const finalDuration = accumulatedMsRef.current;
 
@@ -350,19 +417,54 @@ export default function App() {
         height: targetHeight,
         createdAt: Date.now(),
         captureMode: capturedMode,
+        subtitles: normalizeCueOrder(capturedCuesRef.current),
+        subtitleStyle: capturedSubtitleStyle,
       };
 
       setClips((prev) => [newClip, ...prev]);
       setSelectedClipId(id);
+      recordingStateRef.current = 'idle';
       setRecordingState('idle');
       setElapsedMs(0);
+      if (capturedSubtitleStyle.enabled && capturedSubtitleStyle.engine === 'local-whisper') {
+        setPendingWhisperClipId(id);
+      }
       setActiveTab('library');
     };
 
     mediaRecorderRef.current = recorder;
     activeStartTimeRef.current = performance.now();
+    recordingStateRef.current = 'recording';
     recorder.start(250);
     setRecordingState('recording');
+
+    // Immediately push an initial post-start frame so MediaRecorder emits chunks right away
+    lastRecDrawTimeRef.current = 0;
+    drawRecordingCanvasFrame(performance.now());
+    const videoTrack = canvasStream.getVideoTracks()[0] as
+      | (MediaStreamTrack & { requestFrame?: () => void })
+      | undefined;
+    try {
+      videoTrack?.requestFrame?.();
+    } catch {
+      // ignore if requestFrame is unavailable
+    }
+
+    if (subtitleStyle.enabled && subtitleStyle.engine === 'web-speech') {
+      const getActiveElapsedMs = () =>
+        accumulatedMsRef.current +
+        (recordingStateRef.current === 'recording'
+          ? performance.now() - activeStartTimeRef.current
+          : 0);
+
+      dictation.startDictation(subtitleStyle.language, getActiveElapsedMs, (cue) => {
+        capturedCuesRef.current.push(cue);
+        lastFinalTextRef.current = {
+          text: cue.text,
+          untilMs: performance.now() + 2600,
+        };
+      });
+    }
   }, [
     recordingState,
     media,
@@ -371,33 +473,52 @@ export default function App() {
     outputSettings,
     cropRegion,
     cameraOverlay,
+    subtitleStyle,
+    dictation,
   ]);
 
   const handlePauseRecording = useCallback(() => {
     const rec = mediaRecorderRef.current;
     if (!rec || rec.state !== 'recording') return;
+    dictation.pauseDictation();
     rec.pause();
     accumulatedMsRef.current += performance.now() - activeStartTimeRef.current;
     setElapsedMs(accumulatedMsRef.current);
+    recordingStateRef.current = 'paused';
     setRecordingState('paused');
-  }, []);
+  }, [dictation]);
 
   const handleResumeRecording = useCallback(() => {
     const rec = mediaRecorderRef.current;
     if (!rec || rec.state !== 'paused') return;
     rec.resume();
     activeStartTimeRef.current = performance.now();
+    recordingStateRef.current = 'recording';
     setRecordingState('recording');
-  }, []);
+    if (subtitleStyle.enabled && subtitleStyle.engine === 'web-speech') {
+      dictation.resumeDictation();
+    }
+  }, [dictation, subtitleStyle.enabled, subtitleStyle.engine]);
 
   const handleStopRecording = useCallback(() => {
     const rec = mediaRecorderRef.current;
     if (!rec || rec.state === 'inactive') return;
     if (rec.state === 'recording') {
+      lastRecDrawTimeRef.current = 0;
+      drawRecordingCanvasFrame(performance.now());
       accumulatedMsRef.current += performance.now() - activeStartTimeRef.current;
     }
+    recordingStateRef.current = 'idle';
+    dictation.stopDictation();
+    try {
+      if (rec.state === 'recording') {
+        rec.requestData();
+      }
+    } catch {
+      // ignore
+    }
     rec.stop();
-  }, []);
+  }, [dictation, drawRecordingCanvasFrame]);
 
   const handleDeleteClip = useCallback((id: string) => {
     setClips((prev) => {
@@ -409,6 +530,12 @@ export default function App() {
       setSelectedClipId((curr) => (curr === id ? (next[0]?.id ?? null) : curr));
       return next;
     });
+  }, []);
+
+  const handleUpdateClip = useCallback((id: string, patch: Partial<RecordedClip>) => {
+    setClips((prev) =>
+      prev.map((clip) => (clip.id === id ? { ...clip, ...patch } : clip))
+    );
   }, []);
 
   return (
@@ -491,8 +618,11 @@ export default function App() {
             outputSettings={outputSettings}
             onChangeOutputSettings={setOutputSettings}
             recordingState={recordingState}
-            permissionError={media.permissionError}
-            onDismissError={media.clearError}
+            permissionError={media.permissionError ?? dictation.dictationError}
+            onDismissError={() => {
+              media.clearError();
+              dictation.clearDictationError();
+            }}
           />
 
           <InspectorPanel
@@ -501,6 +631,9 @@ export default function App() {
             captureMode={captureMode}
             cropRegion={cropRegion}
             onChangeCropRegion={setCropRegion}
+            subtitleStyle={subtitleStyle}
+            onChangeSubtitleStyle={setSubtitleStyle}
+            speechSupported={dictation.isSupported}
           />
         </main>
       ) : (
@@ -510,7 +643,10 @@ export default function App() {
             selectedClipId={selectedClipId}
             onSelectClip={setSelectedClipId}
             onDeleteClip={handleDeleteClip}
+            onUpdateClip={handleUpdateClip}
             onBackToStudio={() => setActiveTab('studio')}
+            pendingWhisperClipId={pendingWhisperClipId}
+            onClearPendingWhisper={() => setPendingWhisperClipId(null)}
           />
         </main>
       )}
