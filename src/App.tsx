@@ -433,9 +433,9 @@ export default function App() {
     };
 
     mediaRecorderRef.current = recorder;
-    activeStartTimeRef.current = performance.now();
     recordingStateRef.current = 'recording';
     recorder.start(250);
+    activeStartTimeRef.current = performance.now();
     setRecordingState('recording');
 
     // Immediately push an initial post-start frame so MediaRecorder emits chunks right away

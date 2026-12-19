@@ -31,7 +31,12 @@ import {
   parseSubtitleTimestamp,
   splitCueAtMidpoint,
 } from '../utils/subtitleUtils';
-import { burnSubtitlesOntoVideoBlob } from '../utils/videoSubtitleBurner';
+import {
+  EXPORT_BUNDLE_CONTENT_TYPE,
+  buildSubtitleOverlayBundle,
+  packExportBundle,
+  type SubtitleOverlayBundle,
+} from '../utils/subtitleOverlayExport';
 import { SubtitleStyleControls } from './SubtitleStyleControls';
 
 interface ExportLibraryViewProps {
@@ -282,41 +287,38 @@ export function ExportLibraryView({
     setExportStatus(null);
 
     try {
-      let sourceBlob = activeClip.blob;
-      let inputExt = activeClip.mimeType.includes('mp4') ? 'mp4' : 'webm';
+      const sourceBlob = activeClip.blob;
+      const inputExt = activeClip.mimeType.includes('mp4') ? 'mp4' : 'webm';
+      let overlayBundle: SubtitleOverlayBundle | null = null;
 
       if (shouldBurn) {
-        setExportStageLabel('Incrustando subtítulos');
+        setExportStageLabel('Preparando subtítulos');
         setExportProgress(1);
-        const burned = await burnSubtitlesOntoVideoBlob(
-          activeClip.blob,
+        const videoDurationMs =
+          videoRef.current &&
+          Number.isFinite(videoRef.current.duration) &&
+          videoRef.current.duration > 0
+            ? Math.round(videoRef.current.duration * 1000)
+            : activeClip.durationMs;
+
+        overlayBundle = await buildSubtitleOverlayBundle(
           activeClip.subtitles,
           activeClip.subtitleStyle,
-          activeClip.width,
-          activeClip.height,
-          (pct) => setExportProgress(pct),
-          activeClip.durationMs
+          videoRef.current?.videoWidth || activeClip.width,
+          videoRef.current?.videoHeight || activeClip.height,
+          selectedQuality,
+          videoDurationMs,
+          (pct) => setExportProgress(pct)
         );
-        sourceBlob = burned.blob;
-        inputExt = burned.mimeType.includes('mp4') ? 'mp4' : 'webm';
-
-        if (selectedFormat === 'webm' && selectedQuality === 'high' && inputExt === 'webm') {
-          const filename = buildExportFilename(activeClip.name, 'webm');
-          triggerDownload(sourceBlob, filename);
-          setExportStatus(
-            `Video con subtítulos exportado (${formatBytes(sourceBlob.size)}) como ${filename}`
-          );
-          return;
-        }
       }
 
-      setExportStageLabel(`Convirtiendo a ${selectedFormat.toUpperCase()}`);
+      setExportStageLabel(`Exportando a ${selectedFormat.toUpperCase()}`);
       setExportProgress(null);
 
       let exportedBlob: Blob | null = null;
 
       // Try server-side FFmpeg when backend is available (dev/Node server);
-      // otherwise run client-side FFmpeg WebAssembly for static hosts like GitHub Pages.
+      // otherwise run single-pass client-side FFmpeg WebAssembly for static hosts like GitHub Pages.
       let backendAvailable = false;
       try {
         const health = await fetch('./api/health');
@@ -327,6 +329,9 @@ export function ExportLibraryView({
       }
 
       if (backendAvailable) {
+        const payload = overlayBundle
+          ? await packExportBundle(sourceBlob, overlayBundle)
+          : sourceBlob;
         const response = await fetch(
           `./api/export?format=${encodeURIComponent(selectedFormat)}&quality=${encodeURIComponent(
             selectedQuality
@@ -334,9 +339,11 @@ export function ExportLibraryView({
           {
             method: 'POST',
             headers: {
-              'Content-Type': 'application/octet-stream',
+              'Content-Type': overlayBundle
+                ? EXPORT_BUNDLE_CONTENT_TYPE
+                : 'application/octet-stream',
             },
-            body: sourceBlob,
+            body: payload,
           }
         );
 
@@ -353,7 +360,8 @@ export function ExportLibraryView({
           inputExt,
           selectedFormat,
           selectedQuality,
-          (pct) => setExportProgress(pct)
+          (pct) => setExportProgress(pct),
+          overlayBundle
         );
       }
 

@@ -28,36 +28,155 @@ const ALLOWED_FORMATS: Record<
 
 const ALLOWED_QUALITIES = new Set<ExportQuality>(['high', 'medium', 'compact']);
 
+const EXPORT_BUNDLE_CONTENT_TYPE = 'application/vnd.enfoke-export-bundle';
+const SAFE_ASSET_NAME_RE = /^[a-zA-Z0-9_-]+\.png$/;
+
+interface BundleManifest {
+  videoByteLength: number;
+  outW: number;
+  outH: number;
+  bandY: number;
+  bandH: number;
+  assets: Array<{ name: string; byteLength: number }>;
+  timeline: Array<{ assetName: string; durationMs: number }>;
+}
+
+interface ParsedBundle {
+  videoBuffer: Buffer;
+  bandY: number;
+  assets: Array<{ name: string; buffer: Buffer }>;
+  ffconcatText: string;
+}
+
+function parseExportBundle(raw: Buffer): ParsedBundle {
+  if (raw.byteLength < 8) {
+    throw new Error('Paquete de exportación inválido.');
+  }
+  const headerLen = raw.readUInt32LE(0);
+  if (headerLen <= 0 || headerLen > 5 * 1024 * 1024 || 4 + headerLen > raw.byteLength) {
+    throw new Error('Encabezado de exportación inválido.');
+  }
+
+  const manifest = JSON.parse(
+    raw.subarray(4, 4 + headerLen).toString('utf8')
+  ) as BundleManifest;
+
+  if (
+    !Number.isInteger(manifest.videoByteLength) ||
+    manifest.videoByteLength <= 0 ||
+    !Array.isArray(manifest.assets) ||
+    !Array.isArray(manifest.timeline)
+  ) {
+    throw new Error('Estructura de paquete de exportación inválida.');
+  }
+
+  let offset = 4 + headerLen;
+  if (offset + manifest.videoByteLength > raw.byteLength) {
+    throw new Error('Datos de video incompletos en el paquete de exportación.');
+  }
+  const videoBuffer = raw.subarray(offset, offset + manifest.videoByteLength);
+  offset += manifest.videoByteLength;
+
+  const allowedAssets = new Set<string>();
+  const assets: Array<{ name: string; buffer: Buffer }> = [];
+
+  for (const spec of manifest.assets) {
+    if (!SAFE_ASSET_NAME_RE.test(spec.name)) {
+      throw new Error('Nombre de recurso de subtítulo no válido.');
+    }
+    if (!Number.isInteger(spec.byteLength) || spec.byteLength <= 0 || offset + spec.byteLength > raw.byteLength) {
+      throw new Error('Datos de subtítulo incompletos.');
+    }
+    assets.push({
+      name: spec.name,
+      buffer: raw.subarray(offset, offset + spec.byteLength),
+    });
+    allowedAssets.add(spec.name);
+    offset += spec.byteLength;
+  }
+
+  const concatLines: string[] = ['ffconcat version 1.0'];
+  for (const seg of manifest.timeline) {
+    if (!allowedAssets.has(seg.assetName)) {
+      throw new Error('Referencia de subtítulo no válida en la línea de tiempo.');
+    }
+    const safeSec = Math.max(0.016, Number(seg.durationMs || 0) / 1000).toFixed(3);
+    concatLines.push(`file '${seg.assetName}'`);
+    concatLines.push(`duration ${safeSec}`);
+  }
+  if (allowedAssets.has('blank.png')) {
+    concatLines.push(`file 'blank.png'`);
+    concatLines.push('duration 0.100');
+    concatLines.push(`file 'blank.png'`);
+  }
+
+  const bandY = Math.max(0, Math.round(Number(manifest.bandY) || 0));
+  return {
+    videoBuffer,
+    bandY,
+    assets,
+    ffconcatText: concatLines.join('\n'),
+  };
+}
+
 function buildFfmpegArgs(
   inputPath: string,
   outputPath: string,
   format: ExportFormat,
-  quality: ExportQuality
+  quality: ExportQuality,
+  overlay?: { concatPath: string; bandY: number }
 ): string[] {
   const scaleFilter =
     quality === 'compact'
-      ? 'scale=-2:480:flags=lanczos'
+      ? 'fps=30,scale=-2:480:flags=bilinear'
       : quality === 'medium'
-        ? 'scale=-2:720:flags=lanczos'
-        : 'scale=trunc(iw/2)*2:trunc(ih/2)*2';
+        ? 'fps=30,scale=-2:720:flags=bilinear'
+        : 'fps=30,scale=trunc(iw/2)*2:trunc(ih/2)*2';
 
   const crfH264 = quality === 'high' ? '20' : quality === 'medium' ? '24' : '28';
+  const inputArgs = ['-y', '-fflags', '+genpts', '-i', inputPath];
+
+  if (overlay) {
+    inputArgs.push('-f', 'concat', '-safe', '0', '-i', overlay.concatPath);
+  }
 
   if (format === 'gif') {
     const gifWidth = quality === 'high' ? 960 : quality === 'medium' ? 720 : 480;
     const gifFps = quality === 'high' ? 15 : 12;
+    const gifBaseScale =
+      quality === 'compact'
+        ? 'scale=-2:480:flags=bilinear'
+        : quality === 'medium'
+          ? 'scale=-2:720:flags=bilinear'
+          : 'scale=trunc(iw/2)*2:trunc(ih/2)*2';
+    if (overlay) {
+      const filter = `[0:v]fps=${gifFps},${gifBaseScale}[base];[1:v]format=rgba[ov];[base][ov]overlay=x=0:y=${overlay.bandY}:eof_action=pass:shortest=0,scale=${gifWidth}:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5[vout]`;
+      return [...inputArgs, '-filter_complex', filter, '-map', '[vout]', '-loop', '0', outputPath];
+    }
     const filter = `fps=${gifFps},scale=${gifWidth}:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5`;
-    return ['-y', '-i', inputPath, '-vf', filter, '-loop', '0', outputPath];
+    return [...inputArgs, '-vf', filter, '-loop', '0', outputPath];
   }
+
+  const videoArgs = overlay
+    ? [
+        '-filter_complex',
+        `[0:v]${scaleFilter}[base];[1:v]format=rgba[ov];[base][ov]overlay=x=0:y=${overlay.bandY}:eof_action=pass:shortest=0[vout]`,
+        '-map',
+        '[vout]',
+        '-map',
+        '0:a:0?',
+        '-vsync',
+        'cfr',
+        '-r',
+        '30',
+      ]
+    : ['-vf', scaleFilter, '-map', '0:v:0', '-map', '0:a:0?', '-vsync', 'cfr', '-r', '30'];
 
   if (format === 'webm') {
     const crfVp9 = quality === 'high' ? '28' : quality === 'medium' ? '33' : '37';
     return [
-      '-y',
-      '-i',
-      inputPath,
-      '-vf',
-      scaleFilter,
+      ...inputArgs,
+      ...videoArgs,
       '-c:v',
       'libvpx-vp9',
       '-crf',
@@ -67,34 +186,53 @@ function buildFfmpegArgs(
       '-deadline',
       'realtime',
       '-cpu-used',
-      '4',
+      '6',
+      '-row-mt',
+      '1',
+      '-threads',
+      '0',
+      '-af',
+      'aresample=async=1:first_pts=0',
       '-c:a',
       'libopus',
       '-b:a',
-      '128k',
+      '160k',
+      '-ar',
+      '48000',
+      '-avoid_negative_ts',
+      'make_zero',
+      '-shortest',
       outputPath,
     ];
   }
 
   // mp4, mov, mkv
   const args = [
-    '-y',
-    '-i',
-    inputPath,
-    '-vf',
-    scaleFilter,
+    ...inputArgs,
+    ...videoArgs,
     '-c:v',
     'libx264',
     '-preset',
-    'veryfast',
+    'superfast',
+    '-threads',
+    '0',
     '-crf',
     crfH264,
     '-pix_fmt',
     'yuv420p',
+    '-af',
+    'aresample=async=1:first_pts=0',
     '-c:a',
     'aac',
     '-b:a',
     '192k',
+    '-ar',
+    '48000',
+    '-ac',
+    '2',
+    '-avoid_negative_ts',
+    'make_zero',
+    '-shortest',
   ];
 
   if (format === 'mp4' || format === 'mov') {
@@ -117,7 +255,7 @@ async function startServer() {
   app.post(
     '/api/export',
     express.raw({
-      type: ['application/octet-stream', 'video/*'],
+      type: ['application/octet-stream', 'video/*', EXPORT_BUNDLE_CONTENT_TYPE],
       limit: '500mb',
     }),
     async (req, res) => {
@@ -146,8 +284,23 @@ async function startServer() {
       const outputPath = path.join(workDir, `output-${randomUUID()}.${formatSpec.ext}`);
 
       try {
-        await fs.writeFile(inputPath, bodyBuffer);
-        const ffmpegArgs = buildFfmpegArgs(inputPath, outputPath, formatParam, qualityParam);
+        const contentType = String(req.headers['content-type'] ?? '');
+        let overlay: { concatPath: string; bandY: number } | undefined;
+
+        if (contentType.includes(EXPORT_BUNDLE_CONTENT_TYPE)) {
+          const parsed = parseExportBundle(bodyBuffer);
+          await fs.writeFile(inputPath, parsed.videoBuffer);
+          for (const asset of parsed.assets) {
+            await fs.writeFile(path.join(workDir, asset.name), asset.buffer);
+          }
+          const concatPath = path.join(workDir, 'subs.ffconcat');
+          await fs.writeFile(concatPath, parsed.ffconcatText, 'utf8');
+          overlay = { concatPath, bandY: parsed.bandY };
+        } else {
+          await fs.writeFile(inputPath, bodyBuffer);
+        }
+
+        const ffmpegArgs = buildFfmpegArgs(inputPath, outputPath, formatParam, qualityParam, overlay);
         await execFileAsync('ffmpeg', ffmpegArgs, { maxBuffer: 64 * 1024 * 1024 });
 
         const outputBuffer = await fs.readFile(outputPath);

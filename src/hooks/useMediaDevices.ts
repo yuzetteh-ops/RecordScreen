@@ -80,10 +80,18 @@ export function useMediaDevices(): MediaDevicesState {
       micAnalyser.fftSize = 256;
       sysAnalyser.fftSize = 256;
 
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -1.5;
+      limiter.knee.value = 6;
+      limiter.ratio.value = 12;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.1;
+
       micGainNode.connect(micAnalyser);
-      micGainNode.connect(dest);
+      micGainNode.connect(limiter);
       sysGainNode.connect(sysAnalyser);
-      sysGainNode.connect(dest);
+      sysGainNode.connect(limiter);
+      limiter.connect(dest);
 
       audioCtxRef.current = ctx;
       mixedDestRef.current = dest;

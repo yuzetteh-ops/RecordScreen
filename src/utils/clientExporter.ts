@@ -2,6 +2,10 @@ import { FFmpeg } from '@ffmpeg/ffmpeg';
 import { fetchFile, toBlobURL } from '@ffmpeg/util';
 import type { ExportFormatId, ExportQuality } from '../types/studio';
 import { getExportFormatSpec } from './exportFormats';
+import {
+  buildFfconcatContent,
+  type SubtitleOverlayBundle,
+} from './subtitleOverlayExport';
 
 let ffmpegInstance: FFmpeg | null = null;
 let ffmpegLoadingPromise: Promise<FFmpeg> | null = null;
@@ -52,32 +56,60 @@ function buildClientFfmpegArgs(
   inputName: string,
   outputName: string,
   format: ExportFormatId,
-  quality: ExportQuality
+  quality: ExportQuality,
+  overlay?: { concatName: string; bandY: number }
 ): string[] {
   const scaleFilter =
     quality === 'compact'
-      ? 'scale=-2:480:flags=lanczos'
+      ? 'fps=30,scale=-2:480:flags=bilinear'
       : quality === 'medium'
-        ? 'scale=-2:720:flags=lanczos'
-        : 'scale=trunc(iw/2)*2:trunc(ih/2)*2';
+        ? 'fps=30,scale=-2:720:flags=bilinear'
+        : 'fps=30,scale=trunc(iw/2)*2:trunc(ih/2)*2';
 
   const crfH264 = quality === 'high' ? '22' : quality === 'medium' ? '26' : '30';
+  const inputArgs = ['-y', '-fflags', '+genpts', '-i', inputName];
+
+  if (overlay) {
+    inputArgs.push('-f', 'concat', '-safe', '0', '-i', overlay.concatName);
+  }
 
   if (format === 'gif') {
     const gifWidth = quality === 'high' ? 800 : quality === 'medium' ? 640 : 480;
     const gifFps = quality === 'high' ? 14 : 10;
+    const gifBaseScale =
+      quality === 'compact'
+        ? 'scale=-2:480:flags=bilinear'
+        : quality === 'medium'
+          ? 'scale=-2:720:flags=bilinear'
+          : 'scale=trunc(iw/2)*2:trunc(ih/2)*2';
+    if (overlay) {
+      const filter = `[0:v]fps=${gifFps},${gifBaseScale}[base];[1:v]format=rgba[ov];[base][ov]overlay=x=0:y=${overlay.bandY}:eof_action=pass:shortest=0,scale=${gifWidth}:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5[vout]`;
+      return [...inputArgs, '-filter_complex', filter, '-map', '[vout]', '-loop', '0', outputName];
+    }
     const filter = `fps=${gifFps},scale=${gifWidth}:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5`;
-    return ['-y', '-i', inputName, '-vf', filter, '-loop', '0', outputName];
+    return [...inputArgs, '-vf', filter, '-loop', '0', outputName];
   }
+
+  const videoArgs = overlay
+    ? [
+        '-filter_complex',
+        `[0:v]${scaleFilter}[base];[1:v]format=rgba[ov];[base][ov]overlay=x=0:y=${overlay.bandY}:eof_action=pass:shortest=0[vout]`,
+        '-map',
+        '[vout]',
+        '-map',
+        '0:a:0?',
+        '-vsync',
+        'cfr',
+        '-r',
+        '30',
+      ]
+    : ['-vf', scaleFilter, '-map', '0:v:0', '-map', '0:a:0?', '-vsync', 'cfr', '-r', '30'];
 
   if (format === 'webm') {
     const crfVp9 = quality === 'high' ? '30' : quality === 'medium' ? '34' : '38';
     return [
-      '-y',
-      '-i',
-      inputName,
-      '-vf',
-      scaleFilter,
+      ...inputArgs,
+      ...videoArgs,
       '-c:v',
       'libvpx-vp9',
       '-crf',
@@ -87,21 +119,27 @@ function buildClientFfmpegArgs(
       '-deadline',
       'realtime',
       '-cpu-used',
-      '5',
+      '8',
+      '-row-mt',
+      '1',
+      '-af',
+      'aresample=async=1:first_pts=0',
       '-c:a',
       'libopus',
       '-b:a',
-      '128k',
+      '160k',
+      '-ar',
+      '48000',
+      '-avoid_negative_ts',
+      'make_zero',
+      '-shortest',
       outputName,
     ];
   }
 
   const args = [
-    '-y',
-    '-i',
-    inputName,
-    '-vf',
-    scaleFilter,
+    ...inputArgs,
+    ...videoArgs,
     '-c:v',
     'libx264',
     '-preset',
@@ -110,10 +148,19 @@ function buildClientFfmpegArgs(
     crfH264,
     '-pix_fmt',
     'yuv420p',
+    '-af',
+    'aresample=async=1:first_pts=0',
     '-c:a',
     'aac',
     '-b:a',
-    '160k',
+    '192k',
+    '-ar',
+    '48000',
+    '-ac',
+    '2',
+    '-avoid_negative_ts',
+    'make_zero',
+    '-shortest',
   ];
 
   if (format === 'mp4' || format === 'mov') {
@@ -129,12 +176,15 @@ export async function exportVideoInBrowser(
   inputExt: string,
   format: ExportFormatId,
   quality: ExportQuality,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  overlayBundle?: SubtitleOverlayBundle | null
 ): Promise<Blob> {
   const ffmpeg = await loadClientFfmpeg();
   const spec = getExportFormatSpec(format);
-  const inputName = `input-${Date.now()}.${inputExt}`;
-  const outputName = `output-${Date.now()}.${spec.extension}`;
+  const stamp = Date.now();
+  const inputName = `input-${stamp}.${inputExt}`;
+  const outputName = `output-${stamp}.${spec.extension}`;
+  const createdFiles: string[] = [inputName, outputName];
 
   const progressListener = ({ progress }: { progress: number }) => {
     if (onProgress) {
@@ -146,7 +196,21 @@ export async function exportVideoInBrowser(
   ffmpeg.on('progress', progressListener);
   try {
     await ffmpeg.writeFile(inputName, await fetchFile(sourceBlob));
-    const args = buildClientFfmpegArgs(inputName, outputName, format, quality);
+
+    let overlayOpts: { concatName: string; bandY: number } | undefined;
+    if (overlayBundle && overlayBundle.timeline.length > 0 && overlayBundle.assets.length > 0) {
+      for (const asset of overlayBundle.assets) {
+        await ffmpeg.writeFile(asset.name, asset.bytes);
+        createdFiles.push(asset.name);
+      }
+      const concatName = `subs-${stamp}.ffconcat`;
+      const concatText = buildFfconcatContent(overlayBundle.timeline);
+      await ffmpeg.writeFile(concatName, new TextEncoder().encode(concatText));
+      createdFiles.push(concatName);
+      overlayOpts = { concatName, bandY: overlayBundle.bandY };
+    }
+
+    const args = buildClientFfmpegArgs(inputName, outputName, format, quality, overlayOpts);
     const exitCode = await ffmpeg.exec(args);
     if (exitCode !== 0) {
       throw new Error('FFmpeg devolvió un error al convertir el video en el navegador.');
@@ -159,7 +223,8 @@ export async function exportVideoInBrowser(
     return new Blob([copy.buffer], { type: spec.mimeType });
   } finally {
     ffmpeg.off('progress', progressListener);
-    await ffmpeg.deleteFile(inputName).catch(() => {});
-    await ffmpeg.deleteFile(outputName).catch(() => {});
+    for (const file of createdFiles) {
+      await ffmpeg.deleteFile(file).catch(() => {});
+    }
   }
 }
