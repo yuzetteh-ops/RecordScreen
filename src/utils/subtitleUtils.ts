@@ -16,6 +16,7 @@ export function createDefaultSubtitleStyle(): SubtitleStyleConfig {
     yPercent: 86,
     xAlign: 'center',
     maxWidthPercent: 80,
+    maxLines: 2,
     fontFamily: 'Plus Jakarta Sans',
     fontSize: 44,
     fontWeight: 700,
@@ -41,9 +42,9 @@ export function createDefaultSubtitleStyle(): SubtitleStyleConfig {
     glowEnabled: false,
     glowColor: '#3B82F6',
     glowBlur: 16,
-    highlightMode: 'box',
+    highlightMode: 'none',
     highlightColor: '#09090B',
-    highlightOpacity: 0.65,
+    highlightOpacity: 0,
     highlightRadius: 10,
     highlightPadding: 14,
     animation: 'pop',
@@ -142,6 +143,95 @@ export function wrapWordsIntoLines(
     lines.push(currentLine);
   }
   return lines;
+}
+
+/**
+ * Splits wrapped subtitle lines into sequential pages with at most `maxLines` rows each.
+ */
+export function paginateLinesIntoPages(
+  lines: string[][],
+  maxLines: number
+): string[][][] {
+  if (lines.length === 0) return [];
+  const cap = Math.max(1, Math.round(maxLines));
+  const pages: string[][][] = [];
+  for (let i = 0; i < lines.length; i += cap) {
+    pages.push(lines.slice(i, i + cap));
+  }
+  return pages;
+}
+
+/**
+ * Selects the active page of wrapped subtitle lines so the renderer never exceeds
+ * `maxLines` rows while keeping every word reachable across playback `progress` (0..1).
+ */
+export function selectVisibleLinePage(
+  lines: string[][],
+  maxLines: number,
+  progress: number,
+  preferTail = false
+): {
+  lines: string[][];
+  pageWordOffset: number;
+  totalWords: number;
+  pageIndex: number;
+  pageCount: number;
+} {
+  const totalWords = lines.reduce((sum, l) => sum + l.length, 0);
+  if (lines.length === 0) {
+    return { lines: [], pageWordOffset: 0, totalWords: 0, pageIndex: 0, pageCount: 0 };
+  }
+
+  const cap = Math.max(1, Math.round(maxLines));
+  if (lines.length <= cap) {
+    return {
+      lines,
+      pageWordOffset: 0,
+      totalWords,
+      pageIndex: 0,
+      pageCount: 1,
+    };
+  }
+
+  if (preferTail) {
+    const visible = lines.slice(-cap);
+    const hiddenWordCount = totalWords - visible.reduce((sum, l) => sum + l.length, 0);
+    return {
+      lines: visible,
+      pageWordOffset: hiddenWordCount,
+      totalWords,
+      pageIndex: 1,
+      pageCount: 2,
+    };
+  }
+
+  const pages = paginateLinesIntoPages(lines, cap);
+  const clampedProgress = clamp(progress, 0, 1);
+  const targetWord =
+    clampedProgress >= 1 ? Math.max(0, totalWords - 1) : Math.floor(clampedProgress * totalWords);
+
+  let cumulativeWords = 0;
+  for (let p = 0; p < pages.length; p++) {
+    const pageWordCount = pages[p].reduce((sum, l) => sum + l.length, 0);
+    if (targetWord < cumulativeWords + pageWordCount || p === pages.length - 1) {
+      return {
+        lines: pages[p],
+        pageWordOffset: cumulativeWords,
+        totalWords,
+        pageIndex: p,
+        pageCount: pages.length,
+      };
+    }
+    cumulativeWords += pageWordCount;
+  }
+
+  return {
+    lines: pages[0],
+    pageWordOffset: 0,
+    totalWords,
+    pageIndex: 0,
+    pageCount: pages.length,
+  };
 }
 
 export function computeCueProgress(cue: Pick<SubtitleCue, 'startMs' | 'endMs'>, timeMs: number): number {

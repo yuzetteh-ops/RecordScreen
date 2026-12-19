@@ -8,16 +8,21 @@ import {
   formatSubtitleTimestamp,
   getActiveSubtitleCues,
   normalizeCueOrder,
+  paginateLinesIntoPages,
   parseSubtitleTimestamp,
+  selectVisibleLinePage,
   splitCueAtMidpoint,
   wrapWordsIntoLines,
 } from './subtitleUtils';
 import type { SubtitleCue } from '../types/studio';
 
-test('createDefaultSubtitleStyle and applyPositionPreset set valid positions', () => {
+test('createDefaultSubtitleStyle and applyPositionPreset set valid defaults and positions', () => {
   const base = createDefaultSubtitleStyle();
   assert.equal(base.positionPreset, 'bottom');
   assert.equal(base.yPercent, 86);
+  assert.equal(base.highlightMode, 'none');
+  assert.equal(base.highlightOpacity, 0);
+  assert.equal(base.maxLines, 2);
 
   const top = applyPositionPreset(base, 'top');
   assert.equal(top.yPercent, 14);
@@ -90,4 +95,44 @@ test('timestamp formatting, parsing, and SRT export work accurately', () => {
   ]);
   assert.ok(srt.includes('00:00:00,500 --> 00:00:02,500'));
   assert.ok(srt.includes('Primera línea'));
+});
+
+test('paginateLinesIntoPages and selectVisibleLinePage strictly enforce maxLines and track word offsets', () => {
+  const lines = [
+    ['uno', 'dos'],
+    ['tres', 'cuatro'],
+    ['cinco', 'seis'],
+    ['siete', 'ocho'],
+    ['nueve'],
+  ];
+
+  const pages2 = paginateLinesIntoPages(lines, 2);
+  assert.equal(pages2.length, 3);
+  assert.equal(pages2[0].length, 2);
+  assert.equal(pages2[1].length, 2);
+  assert.equal(pages2[2].length, 1);
+
+  const start = selectVisibleLinePage(lines, 2, 0.1);
+  assert.equal(start.pageIndex, 0);
+  assert.equal(start.lines.length, 2);
+  assert.equal(start.pageWordOffset, 0);
+
+  const mid = selectVisibleLinePage(lines, 2, 0.55);
+  assert.equal(mid.pageIndex, 1);
+  assert.equal(mid.lines.length, 2);
+  assert.equal(mid.pageWordOffset, 4);
+
+  const end = selectVisibleLinePage(lines, 2, 0.99);
+  assert.equal(end.pageIndex, 2);
+  assert.equal(end.lines.length, 1);
+  assert.equal(end.pageWordOffset, 8);
+
+  const tail = selectVisibleLinePage(lines, 2, 0.2, true);
+  assert.equal(tail.lines.length, 2);
+  assert.deepEqual(tail.lines, [['siete', 'ocho'], ['nueve']]);
+  assert.equal(tail.pageWordOffset, 6);
+
+  const oneLine = selectVisibleLinePage(lines, 1, 0.5);
+  assert.equal(oneLine.lines.length, 1);
+  assert.equal(oneLine.pageCount, 5);
 });

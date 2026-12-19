@@ -263,6 +263,31 @@ export function SubtitleStyleControls({
           </div>
         </div>
 
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <label htmlFor="sub-max-lines-slider" className="text-zinc-300">
+              Máximo de filas
+            </label>
+            <span
+              data-testid="subtitle-max-lines-value"
+              className="font-mono tabular-nums text-zinc-400"
+            >
+              {style.maxLines ?? 2} {(style.maxLines ?? 2) === 1 ? 'fila' : 'filas'}
+            </span>
+          </div>
+          <input
+            id="sub-max-lines-slider"
+            data-testid="subtitle-max-lines-slider"
+            type="range"
+            min={1}
+            max={5}
+            step={1}
+            value={style.maxLines ?? 2}
+            onChange={(e) => patch({ maxLines: Number(e.target.value) })}
+            className="studio-slider w-full"
+          />
+        </div>
+
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-zinc-300">Alineación</span>
           <div className="flex items-center gap-1 p-0.5 bg-[#16181F] border border-zinc-800 rounded-md">
@@ -688,14 +713,14 @@ export function SubtitleStyleControls({
           )}
         </div>
 
-        {/* Highlight Box / Word Pill */}
-        <div className="flex flex-col gap-2 p-2.5 rounded-lg bg-[#16181F] border border-zinc-800/80">
+        {/* Highlight Box / Word Pill Background */}
+        <div className="flex flex-col gap-2.5 p-2.5 rounded-lg bg-[#16181F] border border-zinc-800/80">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-zinc-200">Resaltado / Fondo</span>
-            <div className="flex items-center gap-1">
+            <span className="text-xs text-zinc-200 whitespace-nowrap">Fondo de subtítulos</span>
+            <div className="flex items-center gap-1" role="radiogroup" aria-label="Estilo de fondo de subtítulos">
               {(
                 [
-                  { id: 'none', label: 'Sin' },
+                  { id: 'none', label: 'Sin fondo' },
                   { id: 'box', label: 'Caja' },
                   { id: 'word-pill', label: 'Palabra' },
                 ] as Array<{ id: SubtitleHighlightMode; label: string }>
@@ -703,8 +728,18 @@ export function SubtitleStyleControls({
                 <button
                   key={hm.id}
                   type="button"
-                  onClick={() => patch({ highlightMode: hm.id })}
-                  className={`px-2 py-0.5 rounded text-[11px] cursor-pointer ${
+                  role="radio"
+                  aria-checked={style.highlightMode === hm.id}
+                  data-testid={`subtitle-bg-mode-${hm.id}`}
+                  onClick={() =>
+                    patch({
+                      highlightMode: hm.id,
+                      ...(hm.id !== 'none' && style.highlightOpacity <= 0
+                        ? { highlightOpacity: 0.65 }
+                        : {}),
+                    })
+                  }
+                  className={`px-2 py-0.5 rounded text-[11px] whitespace-nowrap transition-colors cursor-pointer ${
                     style.highlightMode === hm.id
                       ? 'bg-blue-600/20 text-blue-300'
                       : 'bg-zinc-800 text-zinc-400 hover:text-zinc-200'
@@ -715,28 +750,82 @@ export function SubtitleStyleControls({
               ))}
             </div>
           </div>
-          {style.highlightMode !== 'none' && (
-            <div className="flex items-center gap-2.5">
-              <input
-                type="color"
-                aria-label="Color de resaltado"
-                value={style.highlightColor}
-                onChange={(e) => patch({ highlightColor: e.target.value })}
-                className="w-6 h-6 rounded bg-transparent cursor-pointer shrink-0"
-              />
-              <input
-                type="range"
-                aria-label="Opacidad de resaltado"
-                min={0.15}
-                max={1}
-                step={0.05}
-                value={style.highlightOpacity}
-                onChange={(e) => patch({ highlightOpacity: Number(e.target.value) })}
-                className="studio-slider flex-1"
-              />
-              <span className="text-[11px] font-mono tabular-nums text-zinc-400 w-9 text-right">
-                {Math.round(style.highlightOpacity * 100)}%
-              </span>
+
+          {style.highlightMode === 'none' ? (
+            <p className="text-[11px] text-zinc-400">
+              Transparente al 100% (sin recuadro detrás del texto).
+            </p>
+          ) : (
+            <div className="flex flex-col gap-2.5">
+              <div className="flex items-center gap-2.5">
+                <input
+                  type="color"
+                  aria-label="Color de fondo"
+                  value={style.highlightColor}
+                  onChange={(e) => patch({ highlightColor: e.target.value })}
+                  className="w-6 h-6 rounded bg-transparent cursor-pointer shrink-0"
+                />
+                <input
+                  type="range"
+                  data-testid="subtitle-bg-opacity-slider"
+                  aria-label="Opacidad de fondo"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={style.highlightOpacity}
+                  onChange={(e) => patch({ highlightOpacity: Number(e.target.value) })}
+                  className="studio-slider flex-1"
+                />
+                <span
+                  data-testid="subtitle-bg-opacity-value"
+                  className="text-[11px] font-mono tabular-nums text-zinc-400 w-9 text-right"
+                >
+                  {Math.round(style.highlightOpacity * 100)}%
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <label htmlFor="sub-bg-radius-slider" className="text-zinc-400">
+                      Redondez
+                    </label>
+                    <span className="font-mono tabular-nums text-zinc-400">
+                      {style.highlightRadius}px
+                    </span>
+                  </div>
+                  <input
+                    id="sub-bg-radius-slider"
+                    type="range"
+                    min={0}
+                    max={24}
+                    step={1}
+                    value={style.highlightRadius}
+                    onChange={(e) => patch({ highlightRadius: Number(e.target.value) })}
+                    className="studio-slider w-full"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <label htmlFor="sub-bg-padding-slider" className="text-zinc-400">
+                      Relleno
+                    </label>
+                    <span className="font-mono tabular-nums text-zinc-400">
+                      {style.highlightPadding}px
+                    </span>
+                  </div>
+                  <input
+                    id="sub-bg-padding-slider"
+                    type="range"
+                    min={4}
+                    max={24}
+                    step={1}
+                    value={style.highlightPadding}
+                    onChange={(e) => patch({ highlightPadding: Number(e.target.value) })}
+                    className="studio-slider w-full"
+                  />
+                </div>
+              </div>
             </div>
           )}
         </div>

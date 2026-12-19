@@ -119,6 +119,7 @@ export interface SubtitleStyleConfig {
   yPercent: number; // 8..92
   xAlign: SubtitleAlign;
   maxWidthPercent: number; // 40..95
+  maxLines: number; // 1..5
   fontFamily: SubtitleFontFamily;
   fontSize: number; // 20..76 px at 1080p
   fontWeight: 400 | 600 | 700 | 800;

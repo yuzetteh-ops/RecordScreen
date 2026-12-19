@@ -3,6 +3,7 @@ import { clamp } from './maskGeometry';
 import {
   computeAnimationState,
   getActiveSubtitleCues,
+  selectVisibleLinePage,
   wrapWordsIntoLines,
 } from './subtitleUtils';
 
@@ -105,7 +106,8 @@ export function renderSingleCue(
   canvasHeight: number,
   cue: SubtitleCue,
   style: SubtitleStyleConfig,
-  timeMs: number
+  timeMs: number,
+  options?: { preferTailLines?: boolean }
 ): void {
   const rawText = cue.text.trim();
   if (!rawText) return;
@@ -134,7 +136,16 @@ export function renderSingleCue(
   ctx.lineCap = 'round';
 
   const measureFn = (txt: string) => measureWithLetterSpacing(ctx, txt, letterSpacing);
-  const lines = wrapWordsIntoLines(words, maxBoxWidth, measureFn);
+  const allLines = wrapWordsIntoLines(words, maxBoxWidth, measureFn);
+  if (allLines.length === 0) {
+    ctx.restore();
+    return;
+  }
+
+  const maxLines = clamp(Math.round(style.maxLines ?? 2), 1, 5);
+  const preferTail = Boolean(options?.preferTailLines) || style.animation === 'typewriter';
+  const page = selectVisibleLinePage(allLines, maxLines, anim.progress, preferTail);
+  const lines = page.lines;
   if (lines.length === 0) {
     ctx.restore();
     return;
@@ -166,9 +177,10 @@ export function renderSingleCue(
   ctx.scale(anim.scale, anim.scale);
 
   const topY = -blockHeight / 2 + lineHeight / 2;
+  const bgOpacity = clamp(style.highlightOpacity, 0, 1);
 
   // 1. Highlight Box (behind whole subtitle block)
-  if (style.highlightMode === 'box') {
+  if (style.highlightMode === 'box' && bgOpacity > 0.001) {
     const bx = -blockWidth / 2 - padX;
     const by = -blockHeight / 2 - padY;
     const bw = blockWidth + padX * 2;
@@ -176,18 +188,18 @@ export function renderSingleCue(
     const radius = Math.min(style.highlightRadius * scaleFactor, Math.min(bw, bh) / 2);
 
     ctx.save();
-    ctx.fillStyle = hexToRgba(style.highlightColor, clamp(style.highlightOpacity, 0.05, 1));
+    ctx.fillStyle = hexToRgba(style.highlightColor, bgOpacity);
     ctx.beginPath();
     ctx.roundRect(bx, by, bw, bh, radius);
     ctx.fill();
     ctx.restore();
   }
 
-  // Track global word index for karaoke & wave animations
-  const totalWords = words.length;
+  // Track global word index for karaoke & wave animations across paginated pages
+  const totalWords = page.totalWords;
   const activeWordFloat = anim.progress * totalWords;
   const activeWordIdx = Math.min(totalWords - 1, Math.floor(activeWordFloat));
-  let globalWordIndex = 0;
+  let globalWordIndex = page.pageWordOffset;
 
   const spaceWidth = measureFn(' ');
 
@@ -221,6 +233,7 @@ export function renderSingleCue(
       // 1b. Word Pill Highlight (per-word background)
       if (
         style.highlightMode === 'word-pill' &&
+        bgOpacity > 0.001 &&
         (style.animation !== 'karaoke' || isActiveWord)
       ) {
         const pillPadX = Math.max(5, style.highlightPadding * 0.65 * scaleFactor);
@@ -232,10 +245,7 @@ export function renderSingleCue(
         const rr = Math.min(style.highlightRadius * scaleFactor, Math.min(rw, rh) / 2);
 
         ctx.save();
-        ctx.fillStyle = hexToRgba(
-          style.highlightColor,
-          clamp(style.highlightOpacity, 0.1, 1)
-        );
+        ctx.fillStyle = hexToRgba(style.highlightColor, bgOpacity);
         ctx.beginPath();
         ctx.roundRect(rx, ry, rw, rh, rr);
         ctx.fill();
@@ -386,5 +396,7 @@ export function renderStageSubtitlePreview(
     text: sampleText,
   };
 
-  renderSingleCue(ctx, width, height, syntheticCue, style, loopMs);
+  renderSingleCue(ctx, width, height, syntheticCue, style, loopMs, {
+    preferTailLines: Boolean(trimmed),
+  });
 }
